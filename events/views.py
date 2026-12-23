@@ -76,6 +76,13 @@ class ReservationViewSet(viewsets.ModelViewSet):
         return Response(self.get_serializer(reservation).data)
 
     @transaction.atomic
+    def perform_update(self, serializer):
+        # Save onto the re-read reservation, or a cancellation made meanwhile
+        # would be turned back to confirmed.
+        _, serializer.instance = self.lock(serializer.instance)
+        serializer.save()
+
+    @transaction.atomic
     def perform_destroy(self, instance):
         event, reservation = self.lock(instance)
         if reservation.status == 'confirmed':

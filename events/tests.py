@@ -576,6 +576,20 @@ class SimultaneousRequestTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertAvailable(2)
 
+    def test_edit_overlapping_cancel_stays_cancelled(self):
+        self.reservation().save(user=self.user)
+        stale = Reservation.objects.get()
+        url = f'/api/reservations/{stale.id}/'
+        self.client.post(url + 'cancel/')
+
+        with mock.patch.object(ReservationViewSet, 'get_object', return_value=stale):
+            response = self.client.patch(url, {'attendee_name': 'Asha'}, format='json')
+
+        self.assertEqual(response.data['status'], 'cancelled')
+        reservation = Reservation.objects.get()
+        self.assertEqual((reservation.status, reservation.attendee_name), ('cancelled', 'Asha'))
+        self.assertAvailable(2)
+
     def test_delete_overlapping_cancel_restores_seats_once(self):
         self.reservation().save(user=self.user)
         stale = Reservation.objects.get()
