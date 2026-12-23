@@ -1,3 +1,5 @@
+from django.db import transaction
+from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -33,21 +35,29 @@ class ReservationViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(event_id=event_id)
         return queryset
 
-    def restore_seats(self, reservation):
-        reservation.event.available_seats += reservation.seats_reserved
-        reservation.event.save()
+    def lock(self, reservation):
+        """Lock the event, then re-read the reservation in case it just changed."""
+        event = get_object_or_404(Event.objects.select_for_update(), pk=reservation.event_id)
+        return event, get_object_or_404(Reservation, pk=reservation.pk)
+
+    def restore_seats(self, event, reservation):
+        event.available_seats += reservation.seats_reserved
+        event.save()
 
     @action(detail=True, methods=['post'])
+    @transaction.atomic
     def cancel(self, request, pk=None):
-        reservation = self.get_object()
+        event, reservation = self.lock(self.get_object())
         if reservation.status == 'cancelled':
             return Response({'error': 'Already cancelled.'}, status=400)
-        self.restore_seats(reservation)
+        self.restore_seats(event, reservation)
         reservation.status = 'cancelled'
         reservation.save()
         return Response(self.get_serializer(reservation).data)
 
+    @transaction.atomic
     def perform_destroy(self, instance):
-        if instance.status == 'confirmed':
-            self.restore_seats(instance)
-        instance.delete()
+        event, reservation = self.lock(instance)
+        if reservation.status == 'confirmed':
+            self.restore_seats(event, reservation)
+        reservation.delete()

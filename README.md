@@ -73,7 +73,13 @@ If only one seat is left, the response is `400 Bad Request`:
 
 The API therefore rejects those changes with a 400 and asks the user to cancel and book again. The alternative was to work out the difference on each update, but that repeats the availability checks in a second place. With this rule, seats are taken only when booking and returned only when cancelling or deleting.
 
-**Known limitation:** two simultaneous requests for the last seat could both pass the availability check. A production version would wrap the check and both writes in `transaction.atomic()` and lock the event row with `select_for_update()`.
+## Simultaneous bookings
+
+Two people can try to book the last seat at the same moment. Booking, cancelling and deleting a reservation each run inside `transaction.atomic()`, lock the event row with `select_for_update()`, and check the current seat count or status again before changing anything. Only one of the two bookings succeeds; the other gets a 400.
+
+SQLite has no row locks, so `settings.py` sets `transaction_mode` to `IMMEDIATE`, which makes write transactions wait for each other.
+
+**Known limitation:** editing an event with PUT or PATCH does not take this lock, so an edit made at the same moment as a booking could overwrite the seat count.
 
 ## Postman
 

@@ -1,8 +1,12 @@
 from datetime import date
+from unittest import mock
 
+from rest_framework.exceptions import ValidationError
 from rest_framework.test import APITestCase
 
 from .models import Event, Reservation
+from .serializers import ReservationSerializer
+from .views import ReservationViewSet
 
 
 def make_event(**overrides):
@@ -225,6 +229,69 @@ class ReservationApiTests(APITestCase):
         self.client.delete(f'/api/reservations/{reservation_id}/')
 
         self.assertAvailable(event, 10)
+
+
+class SimultaneousRequestTests(APITestCase):
+    """Replay what a request sees when another one finishes midway through it."""
+
+    def setUp(self):
+        self.event = make_event(total_seats=2, available_seats=2)
+
+    def reservation(self):
+        serializer = ReservationSerializer(data={
+            'event': self.event.id,
+            'attendee_name': 'Priya Sharma',
+            'attendee_email': 'priya@example.com',
+            'seats_reserved': 2,
+        })
+        serializer.is_valid(raise_exception=True)
+        return serializer
+
+    def assertAvailable(self, seats):
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.available_seats, seats)
+
+    def test_seats_taken_after_validation_are_not_sold_again(self):
+        first, second = self.reservation(), self.reservation()
+        first.save()
+
+        with self.assertRaises(ValidationError) as error:
+            second.save()
+
+        self.assertEqual(
+            error.exception.detail, {'non_field_errors': ['Only 0 seat(s) available.']})
+        self.assertEqual(Reservation.objects.count(), 1)
+        self.assertAvailable(0)
+
+    def test_event_cancelled_after_validation_cannot_be_booked(self):
+        serializer = self.reservation()
+        Event.objects.update(status='cancelled')
+
+        with self.assertRaises(ValidationError):
+            serializer.save()
+
+    def test_overlapping_cancels_restore_seats_once(self):
+        self.reservation().save()
+        stale = Reservation.objects.get()
+        url = f'/api/reservations/{stale.id}/cancel/'
+        self.client.post(url)
+
+        with mock.patch.object(ReservationViewSet, 'get_object', return_value=stale):
+            response = self.client.post(url)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertAvailable(2)
+
+    def test_delete_overlapping_cancel_restores_seats_once(self):
+        self.reservation().save()
+        stale = Reservation.objects.get()
+        self.client.post(f'/api/reservations/{stale.id}/cancel/')
+
+        with mock.patch.object(ReservationViewSet, 'get_object', return_value=stale):
+            self.client.delete(f'/api/reservations/{stale.id}/')
+
+        self.assertEqual(Reservation.objects.count(), 0)
+        self.assertAvailable(2)
 
 
 class RequestLoggingMiddlewareTests(APITestCase):

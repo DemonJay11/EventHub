@@ -1,3 +1,4 @@
+from django.db import transaction
 from rest_framework import serializers
 
 from .models import Event, Reservation
@@ -46,19 +47,25 @@ class ReservationSerializer(serializers.ModelSerializer):
                     )
             return data
 
-        event = data['event']
-        if event.status not in ('upcoming', 'ongoing'):
-            raise serializers.ValidationError(
-                f'Cannot reserve seats for a {event.status} event.'
-            )
-        if data['seats_reserved'] > event.available_seats:
-            raise serializers.ValidationError(
-                f'Only {event.available_seats} seat(s) available.'
-            )
+        self.check_bookable(data['event'], data['seats_reserved'])
         return data
 
+    def check_bookable(self, event, seats):
+        if event.status not in ('upcoming', 'ongoing'):
+            raise serializers.ValidationError(
+                {'non_field_errors': [f'Cannot reserve seats for a {event.status} event.']}
+            )
+        if seats > event.available_seats:
+            raise serializers.ValidationError(
+                {'non_field_errors': [f'Only {event.available_seats} seat(s) available.']}
+            )
+
+    @transaction.atomic
     def create(self, validated_data):
-        event = validated_data['event']
+        # Lock the event and check again: another booking may have taken the
+        # seats since validate() ran.
+        event = Event.objects.select_for_update().get(pk=validated_data['event'].pk)
+        self.check_bookable(event, validated_data['seats_reserved'])
         event.available_seats -= validated_data['seats_reserved']
         event.save()
-        return Reservation.objects.create(**validated_data)
+        return Reservation.objects.create(**{**validated_data, 'event': event})

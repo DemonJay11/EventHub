@@ -79,6 +79,9 @@ DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'db.sqlite3',
+        # SQLite has no row locks and ignores select_for_update(). IMMEDIATE
+        # makes each transaction wait its turn to write before it reads.
+        'OPTIONS': {'transaction_mode': 'IMMEDIATE'},
     }
 }
 
