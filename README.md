@@ -134,7 +134,11 @@ Import `EventHub.postman_collection.json`, set the collection's `username` and `
 
 ### Screenshots
 
-The event in these screenshots has 3 seats. They were taken before login was added; the same requests now also need the `Authorization` header.
+The event in these screenshots has 3 seats. The account and token were made for the screenshots in a temporary database and no longer exist.
+
+**Login (200 OK)**
+
+![Login](screenshots/login-200.jpg)
 
 **Successful reservation (201 Created)**
 
