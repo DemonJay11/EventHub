@@ -1,5 +1,7 @@
 # EventHub
 
+![Tests](https://github.com/DemonJay11/EventHub/actions/workflows/tests.yml/badge.svg)
+
 A backend API for a simplified event ticketing platform, built with Django and Django REST Framework. Users can browse events, reserve seats and cancel reservations.
 
 ## How to run
@@ -35,6 +37,12 @@ Run the tests with:
 ```bash
 python manage.py test
 ```
+
+GitHub Actions also runs them on every push and pull request.
+
+### API documentation
+
+With the server running, open `http://127.0.0.1:8000/api/docs/` to browse and try every endpoint (the page needs an internet connection). To use the endpoints that need a login, click **Authorize** and enter `Token <your token>`. The raw OpenAPI schema is at `/api/schema/`.
 
 ## Accounts and permissions
 
@@ -91,11 +99,11 @@ A token works for 24 hours, set by `TOKEN_LIFETIME` in `settings.py`. After that
 |---|---|---|
 | GET | `/api/reservations/` | List your reservations, newest first (20 per page) |
 | GET | `/api/reservations/?event_id=1` | List your reservations for one event |
-| POST | `/api/reservations/` | Reserve seats; deducts them from the event. Returns 400 if too few seats are left or the event is completed or cancelled |
+| POST | `/api/reservations/` | Reserve seats; deducts them from the event. Returns 400 if too few seats are left, or the event is completed, cancelled or in the past |
 | GET | `/api/reservations/{id}/` | Get one reservation |
 | PUT / PATCH | `/api/reservations/{id}/` | Update the attendee's name or email |
-| POST | `/api/reservations/{id}/cancel/` | Cancel a reservation and return its seats. No body needed. Returns 400 if already cancelled |
-| DELETE | `/api/reservations/{id}/` | Delete a reservation; returns its seats if it was still confirmed |
+| POST | `/api/reservations/{id}/cancel/` | Cancel a reservation and return its seats. No body needed. Returns 400 if already cancelled or the event is over |
+| DELETE | `/api/reservations/{id}/` | Delete a reservation; returns its seats if it was still confirmed. A confirmed reservation can't be deleted once the event is over |
 
 ### Pagination
 
@@ -142,6 +150,13 @@ The API therefore rejects those changes with a 400 and asks the user to cancel a
 Two people can try to book the last seat at the same moment. Booking, editing, cancelling and deleting a reservation each run inside `transaction.atomic()`, lock the event row with `select_for_update()`, and check the current seat count or status again before changing anything. Editing an event takes the same lock, so it cannot undo a booking's seat deduction. Only one of the two bookings succeeds; the other gets a 400.
 
 SQLite has no row locks, so `settings.py` sets `transaction_mode` to `IMMEDIATE`, which makes write transactions wait for each other.
+
+## Booking rules
+
+- Events can be booked up to and including their date, while their status is `upcoming` or `ongoing`.
+- An event is over once its date has passed or its status is `completed`. After that, its confirmed reservations can't be cancelled or deleted through the API. Staff can still correct them in the admin site.
+- Reservations for a cancelled event can still be cancelled.
+- Dates are compared in the project's time zone, `TIME_ZONE` in `settings.py`, which is UTC.
 
 ## Available seats
 

@@ -4,6 +4,12 @@ from rest_framework import serializers
 from .models import Event, Reservation
 
 
+class LoginResponseSerializer(serializers.Serializer):
+    """Only describes the login response in the API docs."""
+
+    token = serializers.CharField()
+
+
 class EventSerializer(serializers.ModelSerializer):
     reservations_count = serializers.SerializerMethodField()
 
@@ -13,7 +19,10 @@ class EventSerializer(serializers.ModelSerializer):
                   'available_seats', 'status', 'created_at', 'reservations_count']
         read_only_fields = ['available_seats', 'created_at']
 
-    def get_reservations_count(self, obj):
+    def get_reservations_count(self, obj) -> int:
+        # The event list counts these in its own query, to avoid one per event.
+        if hasattr(obj, 'confirmed_count'):
+            return obj.confirmed_count
         return obj.reservations.filter(status='confirmed').count()
 
     # available_seats always equals total_seats minus the seats in confirmed
@@ -68,6 +77,9 @@ class ReservationSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {'non_field_errors': [f'Cannot reserve seats for a {event.status} event.']}
             )
+        if event.is_past():
+            raise serializers.ValidationError({'non_field_errors': [
+                'Cannot reserve seats for an event that has already taken place.']})
         if seats > event.available_seats:
             raise serializers.ValidationError(
                 {'non_field_errors': [f'Only {event.available_seats} seat(s) available.']}

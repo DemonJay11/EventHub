@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 
 class Event(models.Model):
@@ -23,6 +24,9 @@ class Event(models.Model):
 
     def __str__(self):
         return f"{self.title} at {self.venue}"
+
+    def is_past(self):
+        return self.date < timezone.localdate()
 
     def booked_seats(self):
         if self.pk is None:

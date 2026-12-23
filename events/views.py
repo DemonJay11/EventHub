@@ -3,8 +3,11 @@ from math import ceil
 from django.contrib import admin
 from django.contrib.auth.models import User
 from django.db import transaction
+from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import (
+    OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_view)
 from rest_framework import viewsets
 from rest_framework.authtoken.models import Token
 from rest_framework.authtoken.views import ObtainAuthToken
@@ -15,7 +18,7 @@ from rest_framework.response import Response
 
 from .models import Event, Reservation
 from .permissions import IsStaffOrReadOnly
-from .serializers import EventSerializer, ReservationSerializer
+from .serializers import EventSerializer, LoginResponseSerializer, ReservationSerializer
 from .throttles import LoginRateThrottle
 
 
@@ -24,6 +27,15 @@ class LoginView(ObtainAuthToken):
     authentication_classes = []
     throttle_classes = [LoginRateThrottle]
 
+    @extend_schema(
+        summary='Log in',
+        description='Exchange a username and password for a token that works for 24 hours. '
+                    'Send it as `Authorization: Token <token>`.',
+        responses={
+            200: LoginResponseSerializer,
+            400: OpenApiResponse(description='Wrong username or password.'),
+            429: OpenApiResponse(description='Too many attempts. Wait a minute.'),
+        })
     def post(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -51,6 +63,10 @@ def admin_login(request):
 # Both lists are ordered by id last, so records that tie on date or time keep
 # the same place from page to page.
 
+@extend_schema_view(list=extend_schema(parameters=[
+    OpenApiParameter('status', enum=[value for value, _ in Event.STATUS_CHOICES]),
+    OpenApiParameter('venue', description='Part of the venue name, in any case.'),
+]))
 class EventViewSet(viewsets.ModelViewSet):
     serializer_class = EventSerializer
     permission_classes = [IsStaffOrReadOnly]
@@ -60,9 +76,15 @@ class EventViewSet(viewsets.ModelViewSet):
         status_param = self.request.query_params.get('status')
         venue_param = self.request.query_params.get('venue')
         if status_param:
+            if status_param not in dict(Event.STATUS_CHOICES):
+                raise ValidationError(
+                    {'status': f"Must be one of: {', '.join(dict(Event.STATUS_CHOICES))}."})
             queryset = queryset.filter(status=status_param)
         if venue_param:
             queryset = queryset.filter(venue__icontains=venue_param)
+        if self.action == 'list':
+            queryset = queryset.annotate(confirmed_count=Count(
+                'reservations', filter=Q(reservations__status='confirmed')))
         if self.action in ('update', 'partial_update'):
             queryset = queryset.select_for_update()
         return queryset
@@ -74,11 +96,16 @@ class EventViewSet(viewsets.ModelViewSet):
         return super().update(request, *args, **kwargs)
 
 
+@extend_schema_view(list=extend_schema(parameters=[
+    OpenApiParameter('event_id', int, description='Only reservations for this event.'),
+]))
 class ReservationViewSet(viewsets.ModelViewSet):
     serializer_class = ReservationSerializer
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return Reservation.objects.none()  # building the API docs, so there is no user
         # Other people's reservations are left out, so asking for one gives a 404.
         queryset = Reservation.objects.filter(
             user=self.request.user).order_by('-created_at', '-id')
@@ -98,9 +125,17 @@ class ReservationViewSet(viewsets.ModelViewSet):
         return event, get_object_or_404(Reservation, pk=reservation.pk)
 
     def restore_seats(self, event, reservation):
+        if event.status == 'completed' or event.is_past():
+            raise ValidationError({'error': 'This event is already over.'})
         event.available_seats += reservation.seats_reserved
         event.save()
 
+    @extend_schema(
+        summary='Cancel a reservation', request=None,
+        responses={
+            200: ReservationSerializer,
+            400: OpenApiResponse(description='Already cancelled, or the event is over.'),
+        })
     @action(detail=True, methods=['post'])
     @transaction.atomic
     def cancel(self, request, pk=None):

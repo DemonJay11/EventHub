@@ -55,6 +55,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'rest_framework',
     'rest_framework.authtoken',
+    'drf_spectacular',
     'events',
 ]
 
@@ -153,7 +154,15 @@ MAILERS = {
 # How long an API token works after logging in.
 TOKEN_LIFETIME = timedelta(hours=24)
 
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'EventHub API',
+    'DESCRIPTION': 'Browse events, reserve seats and cancel reservations.',
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+}
+
 REST_FRAMEWORK = {
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_THROTTLE_RATES': {'login': '5/min'},
     # Identify callers by their real address, not the X-Forwarded-For header,
     # which anyone can fake. Behind a proxy, set this to the number of proxies.

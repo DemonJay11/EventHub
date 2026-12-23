@@ -1,5 +1,6 @@
 import os
 import runpy
+from io import StringIO
 from datetime import date, timedelta
 from unittest import mock
 
@@ -7,6 +8,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
+from django.core.management import call_command
 from django.db import connection
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -24,7 +26,7 @@ def make_event(**overrides):
     fields = {
         'title': 'PyCon India',
         'venue': 'NIMHANS Convention Centre, Bangalore',
-        'date': date(2027, 9, 20),
+        'date': timezone.localdate() + timedelta(days=30),
         'total_seats': 10,
         'available_seats': 10,
         'status': 'upcoming',
@@ -396,6 +398,102 @@ class AccessTests(APITestCase):
         self.owner.delete()
 
         self.assertIsNone(Reservation.objects.get().user)
+
+
+class RealWorldRuleTests(APITestCase):
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.user = make_user()
+        self.client.force_authenticate(self.user)
+
+    def reserve(self, event):
+        return self.client.post('/api/reservations/', {
+            'event': event.id, 'attendee_name': 'Priya', 'attendee_email': 'priya@example.com',
+            'seats_reserved': 1}, format='json')
+
+    def booking_on(self, event):
+        return Reservation.objects.create(
+            event=event, attendee_name='A', attendee_email='a@example.com',
+            seats_reserved=2, user=self.user)
+
+    def test_past_events_cannot_be_booked(self):
+        event = make_event(date=self.today - timedelta(days=1))
+
+        response = self.reserve(event)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {
+            'non_field_errors': ['Cannot reserve seats for an event that has already taken place.']})
+        event.refresh_from_db()
+        self.assertEqual(event.available_seats, 10)
+
+    def test_events_can_be_booked_on_the_day(self):
+        self.assertEqual(self.reserve(make_event(date=self.today)).status_code, 201)
+
+    def test_bookings_cannot_be_cancelled_or_deleted_once_the_event_is_over(self):
+        for over in ({'date': self.today - timedelta(days=1)}, {'status': 'completed'}):
+            event = make_event(available_seats=8, **over)
+            url = f'/api/reservations/{self.booking_on(event).id}/'
+            for method, path in (('post', url + 'cancel/'), ('delete', url)):
+                with self.subTest(over=over, method=method):
+                    response = getattr(self.client, method)(path)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json(), {'error': 'This event is already over.'})
+            event.refresh_from_db()
+            self.assertEqual(event.available_seats, 8)
+            self.assertEqual(event.reservations.get().status, 'confirmed')
+
+    def test_bookings_for_a_cancelled_event_can_still_be_cancelled(self):
+        booking = self.booking_on(make_event(available_seats=8, status='cancelled'))
+
+        response = self.client.post(f'/api/reservations/{booking.id}/cancel/')
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_unknown_status_filter_is_rejected(self):
+        response = self.client.get('/api/events/', {'status': 'upcomming'})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('status', response.data)
+
+
+class EventListQueryTests(APITestCase):
+    def test_number_of_queries_does_not_grow_with_the_number_of_events(self):
+        for bookings in range(3):
+            event = make_event(title=str(bookings))
+            for status in ['confirmed'] * bookings + ['cancelled']:
+                Reservation.objects.create(
+                    event=event, attendee_name='A', attendee_email='a@example.com',
+                    seats_reserved=1, status=status)
+
+        # One to count the events for pagination, one to fetch the page.
+        with self.assertNumQueries(2):
+            response = self.client.get('/api/events/')
+
+        self.assertEqual(
+            [(e['title'], e['reservations_count']) for e in response.data['results']],
+            [('0', 0), ('1', 1), ('2', 2)])
+
+
+class ApiDocsTests(APITestCase):
+    def schema(self):
+        return self.client.get('/api/schema/', {'format': 'json'}).json()
+
+    def test_docs_page_opens_without_logging_in(self):
+        self.assertContains(self.client.get('/api/docs/'), 'EventHub')
+
+    def test_schema_is_valid_and_has_no_gaps(self):
+        call_command('spectacular', '--validate', '--fail-on-warn', stdout=StringIO())
+
+    def test_schema_describes_filters_login_and_cancel(self):
+        paths = self.schema()['paths']
+        def query_names(path):
+            return {p['name'] for p in paths[path]['get']['parameters'] if p['in'] == 'query'}
+
+        self.assertEqual(query_names('/api/events/'), {'status', 'venue', 'page'})
+        self.assertEqual(query_names('/api/reservations/'), {'event_id', 'page'})
+        self.assertNotIn('requestBody', paths['/api/reservations/{id}/cancel/']['post'])
+        self.assertIn('429', paths['/api/token/']['post']['responses'])
 
 
 @fast_passwords
