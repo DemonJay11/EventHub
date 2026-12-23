@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+from datetime import timedelta
 from pathlib import Path
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -134,6 +135,9 @@ MAILERS = {
 }
 
 
+# How long an API token works after logging in.
+TOKEN_LIFETIME = timedelta(hours=24)
+
 REST_FRAMEWORK = {
     'DEFAULT_THROTTLE_RATES': {'login': '5/min'},
     # Identify callers by their real address, not the X-Forwarded-For header,
@@ -141,7 +145,7 @@ REST_FRAMEWORK = {
     'NUM_PROXIES': 0,
     # Tokens are for API clients. Sessions let the browsable API use the admin login.
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework.authentication.TokenAuthentication',
+        'events.authentication.ExpiringTokenAuthentication',
         'rest_framework.authentication.SessionAuthentication',
     ],
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',

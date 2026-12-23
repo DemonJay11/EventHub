@@ -1,10 +1,12 @@
 from math import ceil
 
 from django.contrib import admin
+from django.contrib.auth.models import User
 from django.db import transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
+from rest_framework.authtoken.models import Token
 from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -18,7 +20,21 @@ from .throttles import LoginRateThrottle
 
 
 class LoginView(ObtainAuthToken):
+    # Ignore any token sent along, so an expired one can't block logging in.
+    authentication_classes = []
     throttle_classes = [LoginRateThrottle]
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.validated_data['user']
+        # Always issue a new token, so logging in never extends a leaked one.
+        # The lock stops two logins at once from both creating a token.
+        with transaction.atomic():
+            User.objects.select_for_update().get(pk=user.pk)
+            Token.objects.filter(user=user).delete()
+            token = Token.objects.create(user=user)
+        return Response({'token': token.key})
 
 
 def admin_login(request):

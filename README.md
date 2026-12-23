@@ -50,6 +50,8 @@ Then send the token from the response as a header with every other request:
 Authorization: Token <your token>
 ```
 
+A token works for 24 hours, set by `TOKEN_LIFETIME` in `settings.py`. After that, requests that send it return 401 until you log in again. Each login issues a new token and cancels the previous one, so an account has one working token at a time.
+
 ## Endpoints
 
 ### Login

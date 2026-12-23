@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from unittest import mock
 
 from django.contrib.auth.models import User
@@ -6,6 +6,8 @@ from django.core.cache import cache
 from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APITestCase, APITransactionTestCase
 
@@ -446,6 +448,53 @@ class LoginLimitTests(APITestCase):
             self.assertEqual(self.client.get('/admin/login/').status_code, 200)
 
         self.assertEqual(self.admin_login('test-pass-123').status_code, 302)
+
+
+@fast_passwords
+class TokenExpiryTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = make_user()
+        self.user.set_password('test-pass-123')
+        self.user.save()
+
+    def login(self, **extra):
+        response = self.client.post(
+            '/api/token/', {'username': 'priya', 'password': 'test-pass-123'},
+            format='json', **extra)
+        self.assertEqual(response.status_code, 200)
+        return response.data['token']
+
+    def status_with(self, token):
+        return self.client.get(
+            '/api/reservations/', HTTP_AUTHORIZATION=f'Token {token}').status_code
+
+    def age_token(self, **age):
+        Token.objects.update(created=timezone.now() - timedelta(**age))
+
+    def test_token_works_for_24_hours(self):
+        token = self.login()
+
+        self.age_token(hours=23, minutes=59)
+        self.assertEqual(self.status_with(token), 200)
+
+        self.age_token(hours=24)
+        self.assertEqual(self.status_with(token), 401)
+
+    def test_login_gives_a_new_token_and_cancels_the_old_one(self):
+        old = self.login()
+
+        new = self.login()
+
+        self.assertEqual((self.status_with(old), self.status_with(new)), (401, 200))
+
+    def test_can_log_in_while_still_sending_an_expired_token(self):
+        expired = self.login()
+        self.age_token(days=2)
+
+        new = self.login(HTTP_AUTHORIZATION=f'Token {expired}')
+
+        self.assertEqual(self.status_with(new), 200)
 
 
 class PaginationTests(APITestCase):
