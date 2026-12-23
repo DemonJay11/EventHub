@@ -126,7 +126,11 @@ Two people can try to book the last seat at the same moment. Booking, cancelling
 
 SQLite has no row locks, so `settings.py` sets `transaction_mode` to `IMMEDIATE`, which makes write transactions wait for each other.
 
-**Note:** `available_seats` can be set directly when editing an event, and PUT requires it. The API saves the value it is given, so use PATCH without `available_seats` to change other details.
+## Available seats
+
+`available_seats` is read-only in the API. A new event starts with every seat available, and after that the number is always `total_seats` minus the seats in confirmed reservations. If a request sends `available_seats`, the value is ignored.
+
+Changing `total_seats` updates `available_seats` to match. A total lower than the seats already booked is rejected with a 400.
 
 ## Postman
 

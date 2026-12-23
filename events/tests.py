@@ -58,12 +58,16 @@ class EventApiTests(APITestCase):
         self.assertEqual(response.data['reservations_count'], 0)
         self.assertEqual(Event.objects.get().available_seats, 500)
 
-    def test_create_rejects_more_available_than_total_seats(self):
-        response = self.client.post(
-            '/api/events/', self.payload(available_seats=501), format='json')
+    def test_new_event_starts_with_every_seat_available(self):
+        sent = self.payload(available_seats=900)
+        not_sent = self.payload()
+        del not_sent['available_seats']
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(Event.objects.count(), 0)
+        for data in (sent, not_sent):
+            with self.subTest(available_seats=data.get('available_seats')):
+                response = self.client.post('/api/events/', data, format='json')
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.data['available_seats'], 500)
 
     def test_list_returns_all_events_ordered_by_date(self):
         make_event(title='Later', date=date(2027, 12, 1))
@@ -100,21 +104,46 @@ class EventApiTests(APITestCase):
 
         self.assertEqual(response.data['reservations_count'], 2)
 
-    def test_patch_available_seats_within_existing_total(self):
-        event = make_event()
+    def event_with_4_of_10_seats_booked(self):
+        event = make_event(available_seats=6)
+        # The cancelled reservation's seats are free again, so they don't count.
+        for seats, status in ((3, 'confirmed'), (1, 'confirmed'), (5, 'cancelled')):
+            Reservation.objects.create(
+                event=event, attendee_name='A', attendee_email='a@example.com',
+                seats_reserved=seats, status=status)
+        return event
+
+    def test_available_seats_cannot_be_set_by_hand(self):
+        event = self.event_with_4_of_10_seats_booked()
+        url = f'/api/events/{event.id}/'
+
+        for method, data in (('patch', {'available_seats': 10}),
+                             ('put', self.payload(total_seats=10, available_seats=10))):
+            with self.subTest(method=method):
+                response = getattr(self.client, method)(url, data, format='json')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data['available_seats'], 6)
+
+    def test_changing_total_seats_updates_available_seats(self):
+        event = self.event_with_4_of_10_seats_booked()
+
+        for total, available in ((12, 8), (4, 0)):
+            with self.subTest(total=total):
+                response = self.client.patch(
+                    f'/api/events/{event.id}/', {'total_seats': total}, format='json')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data['available_seats'], available)
+
+    def test_total_seats_cannot_drop_below_booked_seats(self):
+        event = self.event_with_4_of_10_seats_booked()
 
         response = self.client.patch(
-            f'/api/events/{event.id}/', {'available_seats': 5}, format='json')
-
-        self.assertEqual(response.status_code, 200)
-
-    def test_patch_total_seats_below_existing_available_is_rejected(self):
-        event = make_event()
-
-        response = self.client.patch(
-            f'/api/events/{event.id}/', {'total_seats': 5}, format='json')
+            f'/api/events/{event.id}/', {'total_seats': 3}, format='json')
 
         self.assertEqual(response.status_code, 400)
+        self.assertIn('total_seats', response.data)
+        event.refresh_from_db()
+        self.assertEqual((event.total_seats, event.available_seats), (10, 6))
 
 
 class ReservationApiTests(APITestCase):
