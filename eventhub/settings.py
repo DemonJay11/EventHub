@@ -135,6 +135,10 @@ MAILERS = {
 
 
 REST_FRAMEWORK = {
+    'DEFAULT_THROTTLE_RATES': {'login': '5/min'},
+    # Identify callers by their real address, not the X-Forwarded-For header,
+    # which anyone can fake. Behind a proxy, set this to the number of proxies.
+    'NUM_PROXIES': 0,
     # Tokens are for API clients. Sessions let the browsable API use the admin login.
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework.authentication.TokenAuthentication',

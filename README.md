@@ -42,6 +42,8 @@ To log in, send a username and password to `POST /api/token/`:
 { "username": "priya", "password": "your-password" }
 ```
 
+Each IP address gets 5 login attempts a minute, shared between the API and the admin site. After that, logins return 429 until the minute has passed.
+
 Then send the token from the response as a header with every other request:
 
 ```
@@ -54,7 +56,7 @@ Authorization: Token <your token>
 
 | Method | URL | What it does |
 |---|---|---|
-| POST | `/api/token/` | Exchange a username and password for a token |
+| POST | `/api/token/` | Exchange a username and password for a token. Returns 429 after 5 attempts in a minute |
 
 ### Events
 

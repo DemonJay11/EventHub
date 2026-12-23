@@ -2,6 +2,7 @@ from datetime import date
 from unittest import mock
 
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -281,6 +282,7 @@ class ReservationApiTests(APITestCase):
 
 class AccessTests(APITestCase):
     def setUp(self):
+        cache.clear()  # forget login attempts made by other tests
         self.event = make_event()
         self.owner = make_user('owner')
         self.other = make_user('other')
@@ -388,6 +390,62 @@ class AccessTests(APITestCase):
         self.owner.delete()
 
         self.assertIsNone(Reservation.objects.get().user)
+
+
+@fast_passwords
+class LoginLimitTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        user = make_user('admin', is_staff=True, is_superuser=True)
+        user.set_password('test-pass-123')
+        user.save()
+
+    def api_login(self, password='wrong', **extra):
+        return self.client.post(
+            '/api/token/', {'username': 'admin', 'password': password}, format='json', **extra)
+
+    def admin_login(self, password='wrong'):
+        return self.client.post(
+            '/admin/login/', {'username': 'admin', 'password': password}, format='multipart')
+
+    def test_sixth_api_login_in_a_minute_is_refused_even_with_the_right_password(self):
+        self.assertEqual([self.api_login().status_code for _ in range(5)], [400] * 5)
+
+        response = self.api_login('test-pass-123')
+
+        self.assertEqual(response.status_code, 429)
+        self.assertNotIn('token', response.data)
+        self.assertIn('Retry-After', response.headers)
+
+    def test_admin_login_shares_the_limit(self):
+        for _ in range(3):
+            self.api_login()
+        self.assertEqual([self.admin_login().status_code for _ in range(2)], [200] * 2)
+
+        response = self.admin_login('test-pass-123')
+
+        self.assertEqual(response.status_code, 429)
+        self.assertIn('Retry-After', response.headers)
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_faking_the_forwarded_address_does_not_avoid_the_limit(self):
+        codes = [self.api_login(HTTP_X_FORWARDED_FOR=f'10.0.0.{i}').status_code for i in range(6)]
+
+        self.assertEqual(codes, [400] * 5 + [429])
+
+    def test_other_addresses_are_not_affected(self):
+        for _ in range(6):
+            self.api_login()
+
+        response = self.api_login('test-pass-123', REMOTE_ADDR='192.0.2.1')
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_opening_the_admin_login_page_is_not_an_attempt(self):
+        for _ in range(6):
+            self.assertEqual(self.client.get('/admin/login/').status_code, 200)
+
+        self.assertEqual(self.admin_login('test-pass-123').status_code, 302)
 
 
 class PaginationTests(APITestCase):

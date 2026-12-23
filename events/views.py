@@ -1,6 +1,11 @@
+from math import ceil
+
+from django.contrib import admin
 from django.db import transaction
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
+from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -9,6 +14,22 @@ from rest_framework.response import Response
 from .models import Event, Reservation
 from .permissions import IsStaffOrReadOnly
 from .serializers import EventSerializer, ReservationSerializer
+from .throttles import LoginRateThrottle
+
+
+class LoginView(ObtainAuthToken):
+    throttle_classes = [LoginRateThrottle]
+
+
+def admin_login(request):
+    """The admin login page, sharing the API login's limit on attempts."""
+    if request.method == 'POST':
+        throttle = LoginRateThrottle()
+        if not throttle.allow_request(request, view=None):
+            return HttpResponse(
+                'Too many login attempts. Please wait a minute and try again.',
+                status=429, headers={'Retry-After': ceil(throttle.wait() or 60)})
+    return admin.site.login(request)
 
 
 # Both lists are ordered by id last, so records that tie on date or time keep
