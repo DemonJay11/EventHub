@@ -78,3 +78,19 @@ The API therefore rejects those changes with a 400 and asks the user to cancel a
 ## Postman
 
 Import `EventHub.postman_collection.json` and run the requests in order. The event has 3 seats, so request 5 succeeds (201), request 6 overbooks (400) and request 8 cancels.
+
+### Screenshots
+
+The event in these screenshots has 3 seats.
+
+**Successful reservation (201 Created)**
+
+![Successful reservation](screenshots/reservation-success-201.jpg)
+
+**Overbooking failure (400 Bad Request)**
+
+![Overbooking failure](screenshots/overbooking-failure-400.jpg)
+
+**Successful cancellation (200 OK)**
+
+![Successful cancellation](screenshots/cancellation-success-200.jpg)
