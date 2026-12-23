@@ -28,7 +28,7 @@ python manage.py test
 
 | Method | URL | What it does |
 |---|---|---|
-| GET | `/api/events/` | List all events, ordered by date |
+| GET | `/api/events/` | List events, ordered by date (20 per page) |
 | GET | `/api/events/?status=upcoming` | Filter by status (`upcoming`, `ongoing`, `completed`, `cancelled`) |
 | GET | `/api/events/?venue=bangalore` | Filter by venue (partial match, case-insensitive) |
 | POST | `/api/events/` | Create an event |
@@ -40,13 +40,28 @@ python manage.py test
 
 | Method | URL | What it does |
 |---|---|---|
-| GET | `/api/reservations/` | List all reservations, newest first |
+| GET | `/api/reservations/` | List reservations, newest first (20 per page) |
 | GET | `/api/reservations/?event_id=1` | List reservations for one event |
 | POST | `/api/reservations/` | Reserve seats; deducts them from the event. Returns 400 if too few seats are left or the event is completed or cancelled |
 | GET | `/api/reservations/{id}/` | Get one reservation |
 | PUT / PATCH | `/api/reservations/{id}/` | Update the attendee's name or email |
 | POST | `/api/reservations/{id}/cancel/` | Cancel a reservation and return its seats. No body needed. Returns 400 if already cancelled |
 | DELETE | `/api/reservations/{id}/` | Delete a reservation; returns its seats if it was still confirmed |
+
+### Pagination
+
+Both list endpoints return 20 records per page. Use `?page=2` for the next page; it can be combined with the filters, for example `/api/events/?status=upcoming&page=2`. The records are in `results`:
+
+```json
+{
+  "count": 21,
+  "next": "http://127.0.0.1:8000/api/events/?page=2",
+  "previous": null,
+  "results": []
+}
+```
+
+`results` is shortened here. A page that doesn't exist returns 404.
 
 ### Example
 

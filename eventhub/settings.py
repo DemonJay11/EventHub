@@ -133,6 +133,12 @@ MAILERS = {
 }
 
 
+REST_FRAMEWORK = {
+    'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
+    'PAGE_SIZE': 20,
+}
+
+
 # Logging: Django hides INFO messages from app loggers by default, so the
 # request log needs a console handler to show up in the terminal.
 

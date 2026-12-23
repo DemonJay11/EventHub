@@ -9,11 +9,14 @@ from .models import Event, Reservation
 from .serializers import EventSerializer, ReservationSerializer
 
 
+# Both lists are ordered by id last, so records that tie on date or time keep
+# the same place from page to page.
+
 class EventViewSet(viewsets.ModelViewSet):
     serializer_class = EventSerializer
 
     def get_queryset(self):
-        queryset = Event.objects.all()
+        queryset = Event.objects.order_by('date', 'id')
         status_param = self.request.query_params.get('status')
         venue_param = self.request.query_params.get('venue')
         if status_param:
@@ -35,7 +38,7 @@ class ReservationViewSet(viewsets.ModelViewSet):
     serializer_class = ReservationSerializer
 
     def get_queryset(self):
-        queryset = Reservation.objects.all()
+        queryset = Reservation.objects.order_by('-created_at', '-id')
         event_id = self.request.query_params.get('event_id')
         if event_id:
             if not event_id.isdecimal():

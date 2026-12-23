@@ -57,7 +57,7 @@ class EventApiTests(APITestCase):
 
         response = self.client.get('/api/events/')
 
-        self.assertEqual([e['title'] for e in response.data], ['Sooner', 'Later'])
+        self.assertEqual([e['title'] for e in response.data['results']], ['Sooner', 'Later'])
 
     def test_filter_by_status(self):
         make_event(title='Open')
@@ -65,7 +65,7 @@ class EventApiTests(APITestCase):
 
         response = self.client.get('/api/events/', {'status': 'completed'})
 
-        self.assertEqual([e['title'] for e in response.data], ['Done'])
+        self.assertEqual([e['title'] for e in response.data['results']], ['Done'])
 
     def test_filter_by_partial_venue_ignoring_case(self):
         make_event(title='South', venue='Town Hall, Bangalore')
@@ -73,7 +73,7 @@ class EventApiTests(APITestCase):
 
         response = self.client.get('/api/events/', {'venue': 'mumbai'})
 
-        self.assertEqual([e['title'] for e in response.data], ['West'])
+        self.assertEqual([e['title'] for e in response.data['results']], ['West'])
 
     def test_reservations_count_ignores_cancelled_reservations(self):
         event = make_event()
@@ -184,7 +184,7 @@ class ReservationApiTests(APITestCase):
 
         response = self.client.get('/api/reservations/', {'event_id': second.id})
 
-        self.assertEqual([r['id'] for r in response.data], [wanted])
+        self.assertEqual([r['id'] for r in response.data['results']], [wanted])
 
     def test_non_numeric_event_id_is_rejected(self):
         response = self.client.get('/api/reservations/', {'event_id': 'abc'})
@@ -231,6 +231,53 @@ class ReservationApiTests(APITestCase):
         self.client.delete(f'/api/reservations/{reservation_id}/')
 
         self.assertAvailable(event, 10)
+
+
+class PaginationTests(APITestCase):
+    def test_events_are_split_into_pages_of_20(self):
+        for _ in range(21):
+            make_event()
+
+        first = self.client.get('/api/events/').data
+        second = self.client.get(first['next']).data
+
+        self.assertEqual((first['count'], len(first['results'])), (21, 20))
+        self.assertEqual(len(second['results']), 1)
+        self.assertIsNone(second['next'])
+
+    def test_reservations_are_split_into_pages_of_20(self):
+        event = make_event()
+        for _ in range(21):
+            Reservation.objects.create(
+                event=event, attendee_name='A', attendee_email='a@example.com',
+                seats_reserved=1)
+
+        response = self.client.get('/api/reservations/', {'page': 2})
+
+        self.assertEqual(response.data['count'], 21)
+        self.assertEqual(len(response.data['results']), 1)
+
+    def test_next_link_keeps_the_filter(self):
+        for _ in range(21):
+            make_event(status='completed')
+        make_event(status='upcoming')
+
+        first = self.client.get('/api/events/', {'status': 'completed'}).data
+        second = self.client.get(first['next']).data
+
+        self.assertEqual(first['count'], 21)
+        self.assertEqual([e['status'] for e in second['results']], ['completed'])
+
+    def test_events_on_the_same_date_are_ordered_by_id(self):
+        # Without a tie-breaker, an event could show up on two pages or on none.
+        first, second = make_event(), make_event()
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get('/api/events/')
+
+        self.assertEqual([e['id'] for e in response.data['results']], [first.id, second.id])
+        self.assertTrue(any(
+            'ORDER BY "events_event"."date" ASC, "events_event"."id" ASC' in q['sql']
+            for q in queries))
 
 
 class SimultaneousRequestTests(APITestCase):
