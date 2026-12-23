@@ -10,12 +10,25 @@ Requires Python 3.12 or newer.
 python -m venv venv
 venv\Scripts\activate          # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
+copy .env.example .env         # macOS/Linux: cp .env.example .env
 python manage.py migrate
 python manage.py createsuperuser   # creates a staff account
 python manage.py runserver
 ```
 
 The API is at `http://127.0.0.1:8000/api/`. Every request is logged in the terminal, for example `POST /api/reservations/ - 201 - 0.02s`.
+
+### Settings
+
+These are read from environment variables, or from the `.env` file, which Git ignores:
+
+| Name | What it does |
+|---|---|
+| `DEBUG` | `1` shows detailed errors. Off by default |
+| `SECRET_KEY` | Signs sessions and other data. Required when `DEBUG` is off; the app won't start without it |
+| `ALLOWED_HOSTS` | Domains the site is served from, separated by commas. Required when `DEBUG` is off |
+
+The copied `.env` is enough to run the project locally. Never deploy with `DEBUG` on.
 
 Run the tests with:
 

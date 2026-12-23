@@ -1,10 +1,14 @@
+import os
+import runpy
 from datetime import date, timedelta
 from unittest import mock
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
+from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
@@ -728,6 +732,34 @@ class EventEditLockTests(APITransactionTestCase):
 
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(queries[0]['sql'], 'BEGIN IMMEDIATE')
+
+
+class EnvironmentSettingsTests(SimpleTestCase):
+    def load(self, **env):
+        # Blank values stop a developer's own .env file from filling them in.
+        env = {'SECRET_KEY': '', 'DEBUG': '', 'ALLOWED_HOSTS': '', **env}
+        with mock.patch.dict(os.environ, env):
+            return runpy.run_path(settings.BASE_DIR / 'eventhub' / 'settings.py')
+
+    def test_values_come_from_the_environment(self):
+        loaded = self.load(
+            SECRET_KEY='from-env', DEBUG='1', ALLOWED_HOSTS='example.com, www.example.com')
+
+        self.assertEqual(loaded['SECRET_KEY'], 'from-env')
+        self.assertIs(loaded['DEBUG'], True)
+        self.assertEqual(loaded['ALLOWED_HOSTS'], ['example.com', 'www.example.com'])
+
+    def test_debug_is_off_unless_turned_on(self):
+        for value in ('', '0', 'false'):
+            with self.subTest(value=value):
+                self.assertIs(self.load(SECRET_KEY='x', DEBUG=value)['DEBUG'], False)
+
+    def test_refuses_to_start_without_a_key_when_debug_is_off(self):
+        with self.assertRaises(ImproperlyConfigured):
+            self.load()
+
+    def test_debug_works_without_a_key(self):
+        self.assertTrue(self.load(DEBUG='1')['SECRET_KEY'])
 
 
 class RequestLoggingMiddlewareTests(APITestCase):
