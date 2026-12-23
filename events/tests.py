@@ -1,0 +1,237 @@
+from datetime import date
+
+from rest_framework.test import APITestCase
+
+from .models import Event, Reservation
+
+
+def make_event(**overrides):
+    fields = {
+        'title': 'PyCon India',
+        'venue': 'NIMHANS Convention Centre, Bangalore',
+        'date': date(2027, 9, 20),
+        'total_seats': 10,
+        'available_seats': 10,
+        'status': 'upcoming',
+    }
+    fields.update(overrides)
+    return Event.objects.create(**fields)
+
+
+class EventApiTests(APITestCase):
+    def payload(self, **overrides):
+        data = {
+            'title': 'PyCon India',
+            'venue': 'Bangalore',
+            'date': '2027-09-20',
+            'total_seats': 500,
+            'available_seats': 500,
+            'status': 'upcoming',
+        }
+        data.update(overrides)
+        return data
+
+    def test_create_event(self):
+        response = self.client.post('/api/events/', self.payload(), format='json')
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['reservations_count'], 0)
+        self.assertEqual(Event.objects.get().available_seats, 500)
+
+    def test_create_rejects_more_available_than_total_seats(self):
+        response = self.client.post(
+            '/api/events/', self.payload(available_seats=501), format='json')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Event.objects.count(), 0)
+
+    def test_list_returns_all_events_ordered_by_date(self):
+        make_event(title='Later', date=date(2027, 12, 1))
+        make_event(title='Sooner', date=date(2027, 1, 1))
+
+        response = self.client.get('/api/events/')
+
+        self.assertEqual([e['title'] for e in response.data], ['Sooner', 'Later'])
+
+    def test_filter_by_status(self):
+        make_event(title='Open')
+        make_event(title='Done', status='completed')
+
+        response = self.client.get('/api/events/', {'status': 'completed'})
+
+        self.assertEqual([e['title'] for e in response.data], ['Done'])
+
+    def test_filter_by_partial_venue_ignoring_case(self):
+        make_event(title='South', venue='Town Hall, Bangalore')
+        make_event(title='West', venue='Town Hall, Mumbai')
+
+        response = self.client.get('/api/events/', {'venue': 'mumbai'})
+
+        self.assertEqual([e['title'] for e in response.data], ['West'])
+
+    def test_reservations_count_ignores_cancelled_reservations(self):
+        event = make_event()
+        for status in ('confirmed', 'confirmed', 'cancelled'):
+            Reservation.objects.create(
+                event=event, attendee_name='A', attendee_email='a@example.com',
+                seats_reserved=1, status=status)
+
+        response = self.client.get(f'/api/events/{event.id}/')
+
+        self.assertEqual(response.data['reservations_count'], 2)
+
+    def test_patch_available_seats_within_existing_total(self):
+        event = make_event()
+
+        response = self.client.patch(
+            f'/api/events/{event.id}/', {'available_seats': 5}, format='json')
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_patch_total_seats_below_existing_available_is_rejected(self):
+        event = make_event()
+
+        response = self.client.patch(
+            f'/api/events/{event.id}/', {'total_seats': 5}, format='json')
+
+        self.assertEqual(response.status_code, 400)
+
+
+class ReservationApiTests(APITestCase):
+    def reserve(self, event, seats=2):
+        return self.client.post('/api/reservations/', {
+            'event': event.id,
+            'attendee_name': 'Priya Sharma',
+            'attendee_email': 'priya@example.com',
+            'seats_reserved': seats,
+        }, format='json')
+
+    def assertAvailable(self, event, seats):
+        event.refresh_from_db()
+        self.assertEqual(event.available_seats, seats)
+
+    def test_reserving_deducts_seats(self):
+        event = make_event()
+
+        response = self.reserve(event, seats=2)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['status'], 'confirmed')
+        self.assertAvailable(event, 8)
+
+    def test_last_seats_can_be_reserved(self):
+        event = make_event(available_seats=2)
+
+        self.assertEqual(self.reserve(event, seats=2).status_code, 201)
+        self.assertAvailable(event, 0)
+
+    def test_overbooking_is_rejected_and_changes_nothing(self):
+        event = make_event(available_seats=1)
+
+        response = self.reserve(event, seats=2)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json(), {'non_field_errors': ['Only 1 seat(s) available.']})
+        self.assertEqual(Reservation.objects.count(), 0)
+        self.assertAvailable(event, 1)
+
+    def test_zero_seats_is_rejected(self):
+        response = self.reserve(make_event(), seats=0)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('seats_reserved', response.data)
+
+    def test_only_upcoming_and_ongoing_events_accept_reservations(self):
+        for status, expected in [('upcoming', 201), ('ongoing', 201),
+                                 ('completed', 400), ('cancelled', 400)]:
+            with self.subTest(status=status):
+                event = make_event(status=status)
+                self.assertEqual(self.reserve(event).status_code, expected)
+
+    def test_cancel_restores_seats(self):
+        event = make_event()
+        reservation_id = self.reserve(event, seats=3).data['id']
+
+        response = self.client.post(f'/api/reservations/{reservation_id}/cancel/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['status'], 'cancelled')
+        self.assertEqual(Reservation.objects.get().status, 'cancelled')
+        self.assertAvailable(event, 10)
+
+    def test_cancelling_twice_restores_seats_only_once(self):
+        event = make_event()
+        url = f"/api/reservations/{self.reserve(event, seats=3).data['id']}/cancel/"
+        self.client.post(url)
+
+        response = self.client.post(url)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data, {'error': 'Already cancelled.'})
+        self.assertAvailable(event, 10)
+
+    def test_filter_by_event_id(self):
+        first, second = make_event(), make_event()
+        self.reserve(first)
+        wanted = self.reserve(second).data['id']
+
+        response = self.client.get('/api/reservations/', {'event_id': second.id})
+
+        self.assertEqual([r['id'] for r in response.data], [wanted])
+
+    def test_non_numeric_event_id_is_rejected(self):
+        response = self.client.get('/api/reservations/', {'event_id': 'abc'})
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_patch_attendee_name_works_even_when_sold_out(self):
+        event = make_event(available_seats=2)
+        reservation_id = self.reserve(event, seats=2).data['id']
+
+        response = self.client.patch(
+            f'/api/reservations/{reservation_id}/',
+            {'attendee_name': 'Asha'}, format='json')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['attendee_name'], 'Asha')
+        self.assertAvailable(event, 0)
+
+    def test_event_and_seats_cannot_change_after_booking(self):
+        event, other = make_event(), make_event()
+        reservation_id = self.reserve(event, seats=2).data['id']
+
+        for change in ({'seats_reserved': 5}, {'event': other.id}):
+            with self.subTest(change=change):
+                response = self.client.patch(
+                    f'/api/reservations/{reservation_id}/', change, format='json')
+                self.assertEqual(response.status_code, 400)
+        self.assertAvailable(event, 8)
+
+    def test_deleting_confirmed_reservation_restores_seats(self):
+        event = make_event()
+        reservation_id = self.reserve(event, seats=2).data['id']
+
+        response = self.client.delete(f'/api/reservations/{reservation_id}/')
+
+        self.assertEqual(response.status_code, 204)
+        self.assertAvailable(event, 10)
+
+    def test_deleting_cancelled_reservation_does_not_restore_twice(self):
+        event = make_event()
+        reservation_id = self.reserve(event, seats=2).data['id']
+        self.client.post(f'/api/reservations/{reservation_id}/cancel/')
+
+        self.client.delete(f'/api/reservations/{reservation_id}/')
+
+        self.assertAvailable(event, 10)
+
+
+class RequestLoggingMiddlewareTests(APITestCase):
+    def test_logs_method_path_status_and_duration(self):
+        with self.assertLogs('events.middleware', level='INFO') as logs:
+            self.client.get('/api/events/')
+
+        self.assertRegex(
+            logs.records[0].getMessage(),
+            r'^GET /api/events/ - 200 - \d+\.\d{2}s$')
