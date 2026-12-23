@@ -1,8 +1,10 @@
 from datetime import date
 from unittest import mock
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework.exceptions import ValidationError
-from rest_framework.test import APITestCase
+from rest_framework.test import APITestCase, APITransactionTestCase
 
 from .models import Event, Reservation
 from .serializers import ReservationSerializer
@@ -292,6 +294,26 @@ class SimultaneousRequestTests(APITestCase):
 
         self.assertEqual(Reservation.objects.count(), 0)
         self.assertAvailable(2)
+
+
+class EventEditLockTests(APITransactionTestCase):
+    def test_edit_starts_its_transaction_before_reading_the_event(self):
+        # Reading first would let a booking land before the save, which writes
+        # every field and so would put the old seat count back.
+        event = make_event()
+        requests = [
+            ('patch', {'title': 'New title'}),
+            ('put', {'title': 'New title', 'venue': 'Bangalore', 'date': '2027-09-20',
+                     'total_seats': 10, 'available_seats': 10}),
+        ]
+        for method, data in requests:
+            with self.subTest(method=method):
+                with CaptureQueriesContext(connection) as queries:
+                    response = getattr(self.client, method)(
+                        f'/api/events/{event.id}/', data, format='json')
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(queries[0]['sql'], 'BEGIN IMMEDIATE')
 
 
 class RequestLoggingMiddlewareTests(APITestCase):

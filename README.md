@@ -75,11 +75,11 @@ The API therefore rejects those changes with a 400 and asks the user to cancel a
 
 ## Simultaneous bookings
 
-Two people can try to book the last seat at the same moment. Booking, cancelling and deleting a reservation each run inside `transaction.atomic()`, lock the event row with `select_for_update()`, and check the current seat count or status again before changing anything. Only one of the two bookings succeeds; the other gets a 400.
+Two people can try to book the last seat at the same moment. Booking, cancelling and deleting a reservation each run inside `transaction.atomic()`, lock the event row with `select_for_update()`, and check the current seat count or status again before changing anything. Editing an event takes the same lock, so it cannot undo a booking's seat deduction. Only one of the two bookings succeeds; the other gets a 400.
 
 SQLite has no row locks, so `settings.py` sets `transaction_mode` to `IMMEDIATE`, which makes write transactions wait for each other.
 
-**Known limitation:** editing an event with PUT or PATCH does not take this lock, so an edit made at the same moment as a booking could overwrite the seat count.
+**Note:** `available_seats` can be set directly when editing an event, and PUT requires it. The API saves the value it is given, so use PATCH without `available_seats` to change other details.
 
 ## Postman
 

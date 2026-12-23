@@ -20,7 +20,15 @@ class EventViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(status=status_param)
         if venue_param:
             queryset = queryset.filter(venue__icontains=venue_param)
+        if self.action in ('update', 'partial_update'):
+            queryset = queryset.select_for_update()
         return queryset
+
+    # Saving an event writes every field, so hold the lock from read to save or
+    # a booking made in between would lose its seat deduction. PATCH also runs this.
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        return super().update(request, *args, **kwargs)
 
 
 class ReservationViewSet(viewsets.ModelViewSet):
