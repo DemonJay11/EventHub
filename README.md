@@ -132,6 +132,8 @@ SQLite has no row locks, so `settings.py` sets `transaction_mode` to `IMMEDIATE`
 
 Changing `total_seats` updates `available_seats` to match. A total lower than the seats already booked is rejected with a 400.
 
+The admin site follows the same rules. Reservations can't be added there, and only the attendee's details and account can be edited. To free the seats, delete a reservation or use the "Cancel selected reservations" action.
+
 ## Postman
 
 Import `EventHub.postman_collection.json`, set the collection's `username` and `password` variables to a staff account, and run the requests in order. Request 0 logs in and saves the token for the others. The event has 3 seats, so request 5 succeeds (201), request 6 overbooks (400) and request 8 cancels.

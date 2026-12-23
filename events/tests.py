@@ -441,6 +441,88 @@ class PaginationTests(APITestCase):
             for q in queries))
 
 
+class AdminSiteTests(APITestCase):
+    def setUp(self):
+        self.client.force_login(make_user('admin', is_staff=True, is_superuser=True))
+        self.event = make_event(available_seats=6)
+        self.three, self.one = [
+            Reservation.objects.create(
+                event=self.event, attendee_name='A', attendee_email='a@example.com',
+                seats_reserved=seats) for seats in (3, 1)]
+
+    def post(self, path, data):
+        return self.client.post(f'/admin/events/{path}', data, format='multipart')
+
+    def event_form(self, **changes):
+        return {'title': 'PyCon', 'venue': 'Pune', 'date': '2027-01-01',
+                'total_seats': 10, 'status': 'upcoming', **changes}
+
+    def assertAvailable(self, seats):
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.available_seats, seats)
+
+    def test_new_event_starts_with_every_seat_available(self):
+        self.post('event/add/', self.event_form(title='New', total_seats=50, available_seats=7))
+
+        self.assertEqual(Event.objects.get(title='New').available_seats, 50)
+
+    def test_available_seats_cannot_be_typed_in(self):
+        self.post(f'event/{self.event.id}/change/',
+                  self.event_form(title='Renamed', available_seats=10))
+
+        self.assertAvailable(6)
+        self.assertEqual(self.event.title, 'Renamed')
+
+    def test_changing_total_seats_updates_available_seats(self):
+        self.post(f'event/{self.event.id}/change/', self.event_form(total_seats=12))
+
+        self.assertAvailable(8)
+
+    def test_total_seats_cannot_drop_below_booked_seats(self):
+        response = self.post(f'event/{self.event.id}/change/', self.event_form(total_seats=3))
+
+        self.assertContains(response, 'Cannot be less than the 4 seat(s) already booked.')
+        self.assertAvailable(6)
+
+    def test_reservations_cannot_be_added(self):
+        self.assertEqual(self.client.get('/admin/events/reservation/add/').status_code, 403)
+
+    def test_only_attendee_details_of_a_reservation_can_be_edited(self):
+        self.post(f'reservation/{self.three.id}/change/', {
+            'attendee_name': 'Asha', 'attendee_email': 'asha@example.com', 'user': '',
+            'event': make_event().id, 'seats_reserved': 1, 'status': 'cancelled'})
+
+        self.three.refresh_from_db()
+        self.assertEqual(
+            (self.three.attendee_name, self.three.event, self.three.seats_reserved,
+             self.three.status),
+            ('Asha', self.event, 3, 'confirmed'))
+        self.assertAvailable(6)
+
+    def test_deleting_one_reservation_restores_its_seats(self):
+        self.post(f'reservation/{self.three.id}/delete/', {'post': 'yes'})
+
+        self.assertEqual(Reservation.objects.get(), self.one)
+        self.assertAvailable(9)
+
+    def test_deleting_selected_reservations_restores_their_seats(self):
+        self.post('reservation/', {
+            'action': 'delete_selected', 'post': 'yes',
+            '_selected_action': [self.three.id, self.one.id]})
+
+        self.assertEqual(Reservation.objects.count(), 0)
+        self.assertAvailable(10)
+
+    def test_cancelling_selected_reservations_restores_their_seats_once(self):
+        for _ in range(2):
+            self.post('reservation/', {
+                'action': 'cancel_selected', '_selected_action': [self.three.id]})
+
+        self.three.refresh_from_db()
+        self.assertEqual(self.three.status, 'cancelled')
+        self.assertAvailable(9)
+
+
 class SimultaneousRequestTests(APITestCase):
     """Replay what a request sees when another one finishes midway through it."""
 

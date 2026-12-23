@@ -24,6 +24,15 @@ class Event(models.Model):
     def __str__(self):
         return f"{self.title} at {self.venue}"
 
+    def booked_seats(self):
+        if self.pk is None:
+            return 0
+        confirmed = self.reservations.filter(status='confirmed')
+        return confirmed.aggregate(seats=models.Sum('seats_reserved', default=0))['seats']
+
+    def recount_available_seats(self):
+        self.available_seats = max(self.total_seats - self.booked_seats(), 0)
+
 
 class Reservation(models.Model):
     STATUS_CHOICES = [

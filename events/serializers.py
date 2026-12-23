@@ -1,5 +1,4 @@
 from django.db import transaction
-from django.db.models import Sum
 from rest_framework import serializers
 
 from .models import Event, Reservation
@@ -20,14 +19,11 @@ class EventSerializer(serializers.ModelSerializer):
     # available_seats always equals total_seats minus the seats in confirmed
     # reservations, so the API works it out instead of accepting it.
 
-    def booked_seats(self):
-        confirmed = self.instance.reservations.filter(status='confirmed')
-        return confirmed.aggregate(seats=Sum('seats_reserved', default=0))['seats']
-
     def validate_total_seats(self, value):
-        if self.instance and value < self.booked_seats():
+        booked = self.instance.booked_seats() if self.instance else 0
+        if value < booked:
             raise serializers.ValidationError(
-                f'Cannot be less than the {self.booked_seats()} seat(s) already booked.')
+                f'Cannot be less than the {booked} seat(s) already booked.')
         return value
 
     def create(self, validated_data):
@@ -36,7 +32,8 @@ class EventSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         if 'total_seats' in validated_data:
-            instance.available_seats = validated_data['total_seats'] - self.booked_seats()
+            instance.total_seats = validated_data['total_seats']
+            instance.recount_available_seats()
         return super().update(instance, validated_data)
 
 
