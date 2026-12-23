@@ -3,9 +3,11 @@ from django.shortcuts import get_object_or_404
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .models import Event, Reservation
+from .permissions import IsStaffOrReadOnly
 from .serializers import EventSerializer, ReservationSerializer
 
 
@@ -14,6 +16,7 @@ from .serializers import EventSerializer, ReservationSerializer
 
 class EventViewSet(viewsets.ModelViewSet):
     serializer_class = EventSerializer
+    permission_classes = [IsStaffOrReadOnly]
 
     def get_queryset(self):
         queryset = Event.objects.order_by('date', 'id')
@@ -36,15 +39,21 @@ class EventViewSet(viewsets.ModelViewSet):
 
 class ReservationViewSet(viewsets.ModelViewSet):
     serializer_class = ReservationSerializer
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        queryset = Reservation.objects.order_by('-created_at', '-id')
+        # Other people's reservations are left out, so asking for one gives a 404.
+        queryset = Reservation.objects.filter(
+            user=self.request.user).order_by('-created_at', '-id')
         event_id = self.request.query_params.get('event_id')
         if event_id:
             if not event_id.isdecimal():
                 raise ValidationError({'event_id': 'Must be a number.'})
             queryset = queryset.filter(event_id=event_id)
         return queryset
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)
 
     def lock(self, reservation):
         """Lock the event, then re-read the reservation in case it just changed."""

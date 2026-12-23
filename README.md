@@ -11,6 +11,7 @@ python -m venv venv
 venv\Scripts\activate          # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
 python manage.py migrate
+python manage.py createsuperuser   # creates a staff account
 python manage.py runserver
 ```
 
@@ -22,7 +23,38 @@ Run the tests with:
 python manage.py test
 ```
 
+## Accounts and permissions
+
+| | Not logged in | Logged in | Staff |
+|---|---|---|---|
+| Browse events | Yes | Yes | Yes |
+| Create, edit and delete events | No (401) | No (403) | Yes |
+| Make reservations | No (401) | Yes | Yes |
+| View, edit, cancel and delete reservations | No (401) | Own only | Own only |
+
+Asking for someone else's reservation returns 404, so the API doesn't reveal that it exists. This applies to staff too; they can see every reservation in the admin site.
+
+There is no sign-up endpoint. The account from `createsuperuser` is staff; add ordinary users at `http://127.0.0.1:8000/admin/`.
+
+To log in, send a username and password to `POST /api/token/`:
+
+```json
+{ "username": "priya", "password": "your-password" }
+```
+
+Then send the token from the response as a header with every other request:
+
+```
+Authorization: Token <your token>
+```
+
 ## Endpoints
+
+### Login
+
+| Method | URL | What it does |
+|---|---|---|
+| POST | `/api/token/` | Exchange a username and password for a token |
 
 ### Events
 
@@ -31,17 +63,17 @@ python manage.py test
 | GET | `/api/events/` | List events, ordered by date (20 per page) |
 | GET | `/api/events/?status=upcoming` | Filter by status (`upcoming`, `ongoing`, `completed`, `cancelled`) |
 | GET | `/api/events/?venue=bangalore` | Filter by venue (partial match, case-insensitive) |
-| POST | `/api/events/` | Create an event |
+| POST | `/api/events/` | Create an event (staff only) |
 | GET | `/api/events/{id}/` | Get one event, including `reservations_count` (confirmed only) |
-| PUT / PATCH | `/api/events/{id}/` | Update an event |
-| DELETE | `/api/events/{id}/` | Delete an event and its reservations |
+| PUT / PATCH | `/api/events/{id}/` | Update an event (staff only) |
+| DELETE | `/api/events/{id}/` | Delete an event and its reservations (staff only) |
 
 ### Reservations
 
 | Method | URL | What it does |
 |---|---|---|
-| GET | `/api/reservations/` | List reservations, newest first (20 per page) |
-| GET | `/api/reservations/?event_id=1` | List reservations for one event |
+| GET | `/api/reservations/` | List your reservations, newest first (20 per page) |
+| GET | `/api/reservations/?event_id=1` | List your reservations for one event |
 | POST | `/api/reservations/` | Reserve seats; deducts them from the event. Returns 400 if too few seats are left or the event is completed or cancelled |
 | GET | `/api/reservations/{id}/` | Get one reservation |
 | PUT / PATCH | `/api/reservations/{id}/` | Update the attendee's name or email |
@@ -98,11 +130,11 @@ SQLite has no row locks, so `settings.py` sets `transaction_mode` to `IMMEDIATE`
 
 ## Postman
 
-Import `EventHub.postman_collection.json` and run the requests in order. The event has 3 seats, so request 5 succeeds (201), request 6 overbooks (400) and request 8 cancels.
+Import `EventHub.postman_collection.json`, set the collection's `username` and `password` variables to a staff account, and run the requests in order. Request 0 logs in and saves the token for the others. The event has 3 seats, so request 5 succeeds (201), request 6 overbooks (400) and request 8 cancels.
 
 ### Screenshots
 
-The event in these screenshots has 3 seats.
+The event in these screenshots has 3 seats. They were taken before login was added; the same requests now also need the `Authorization` header.
 
 **Successful reservation (201 Created)**
 

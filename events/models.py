@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 
 
@@ -31,6 +32,11 @@ class Reservation(models.Model):
     ]
 
     event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name='reservations')
+    # The account that made the booking. Empty for bookings made before accounts
+    # existed, or if the account is later removed; the seats stay booked.
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='reservations')
     attendee_name = models.CharField(max_length=200)
     attendee_email = models.EmailField()
     seats_reserved = models.PositiveIntegerField()

@@ -1,7 +1,9 @@
 from datetime import date
 from unittest import mock
 
+from django.contrib.auth.models import User
 from django.db import connection
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APITestCase, APITransactionTestCase
@@ -24,7 +26,19 @@ def make_event(**overrides):
     return Event.objects.create(**fields)
 
 
+# Django's normal password hashing is slow on purpose; tests don't need that.
+fast_passwords = override_settings(
+    PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+
+
+def make_user(username='priya', **fields):
+    return User.objects.create_user(username, **fields)
+
+
 class EventApiTests(APITestCase):
+    def setUp(self):
+        self.client.force_authenticate(make_user('staff', is_staff=True))
+
     def payload(self, **overrides):
         data = {
             'title': 'PyCon India',
@@ -104,6 +118,9 @@ class EventApiTests(APITestCase):
 
 
 class ReservationApiTests(APITestCase):
+    def setUp(self):
+        self.client.force_authenticate(make_user())
+
     def reserve(self, event, seats=2):
         return self.client.post('/api/reservations/', {
             'event': event.id,
@@ -233,7 +250,122 @@ class ReservationApiTests(APITestCase):
         self.assertAvailable(event, 10)
 
 
+class AccessTests(APITestCase):
+    def setUp(self):
+        self.event = make_event()
+        self.owner = make_user('owner')
+        self.other = make_user('other')
+        self.staff = make_user('staff', is_staff=True)
+        self.booking = {
+            'event': self.event.id,
+            'attendee_name': 'Priya Sharma',
+            'attendee_email': 'priya@example.com',
+            'seats_reserved': 2,
+        }
+
+    def book_as(self, user):
+        self.client.force_authenticate(user)
+        response = self.client.post('/api/reservations/', self.booking, format='json')
+        self.assertEqual(response.status_code, 201)
+        return f"/api/reservations/{response.data['id']}/"
+
+    @fast_passwords
+    def test_token_from_login_can_be_used_to_book(self):
+        self.owner.set_password('test-pass-123')
+        self.owner.save()
+        login = self.client.post(
+            '/api/token/', {'username': 'owner', 'password': 'test-pass-123'}, format='json')
+        self.assertEqual(login.status_code, 200)
+
+        response = self.client.post(
+            '/api/reservations/', self.booking, format='json',
+            headers={'Authorization': f"Token {login.data['token']}"})
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(Reservation.objects.get().user, self.owner)
+
+    @fast_passwords
+    def test_wrong_password_gets_no_token(self):
+        self.owner.set_password('test-pass-123')
+        self.owner.save()
+        response = self.client.post(
+            '/api/token/', {'username': 'owner', 'password': 'wrong'}, format='json')
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_anyone_can_browse_events(self):
+        for url in ('/api/events/', f'/api/events/{self.event.id}/'):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_only_staff_can_change_events(self):
+        url = f'/api/events/{self.event.id}/'
+        new_event = {'title': 'New', 'venue': 'Pune', 'date': '2027-01-01',
+                     'total_seats': 5, 'available_seats': 5}
+        # DELETE comes last because staff really do delete the event.
+        requests = [('post', '/api/events/', new_event, 201), ('put', url, new_event, 200),
+                    ('patch', url, {'title': 'New'}, 200), ('delete', url, None, 204)]
+        for method, path, data, staff_status in requests:
+            for user, expected in [(None, 401), (self.other, 403), (self.staff, staff_status)]:
+                with self.subTest(method=method, user=str(user)):
+                    self.client.force_authenticate(user)
+                    response = getattr(self.client, method)(path, data, format='json')
+                    self.assertEqual(response.status_code, expected)
+
+    def test_reservations_require_login(self):
+        url = self.book_as(self.owner)
+        self.client.force_authenticate(None)
+
+        for method, path in [('get', '/api/reservations/'), ('post', '/api/reservations/'),
+                             ('get', url), ('patch', url), ('delete', url),
+                             ('post', url + 'cancel/')]:
+            with self.subTest(method=method, path=path):
+                self.assertEqual(getattr(self.client, method)(path).status_code, 401)
+
+    def test_list_shows_only_own_reservations(self):
+        self.book_as(self.owner)
+        self.book_as(self.other)
+        self.client.force_authenticate(self.owner)
+
+        for params in ({}, {'event_id': self.event.id}):
+            with self.subTest(params=params):
+                results = self.client.get('/api/reservations/', params).data['results']
+                owners = [Reservation.objects.get(id=r['id']).user for r in results]
+                self.assertEqual(owners, [self.owner])
+
+    def test_someone_elses_reservation_is_out_of_reach(self):
+        url = self.book_as(self.owner)
+
+        for user in (self.other, self.staff):
+            self.client.force_authenticate(user)
+            for method, path in [('get', url), ('patch', url), ('delete', url),
+                                 ('post', url + 'cancel/')]:
+                with self.subTest(user=user.username, method=method, path=path):
+                    self.assertEqual(getattr(self.client, method)(path).status_code, 404)
+
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.available_seats, 8)
+        self.assertEqual(Reservation.objects.get().status, 'confirmed')
+
+    def test_booking_cannot_be_made_in_another_users_name(self):
+        self.booking['user'] = self.other.id
+        self.book_as(self.owner)
+
+        self.assertEqual(Reservation.objects.get().user, self.owner)
+
+    def test_removing_an_account_keeps_its_bookings(self):
+        self.book_as(self.owner)
+
+        self.owner.delete()
+
+        self.assertIsNone(Reservation.objects.get().user)
+
+
 class PaginationTests(APITestCase):
+    def setUp(self):
+        self.user = make_user()
+        self.client.force_authenticate(self.user)
+
     def test_events_are_split_into_pages_of_20(self):
         for _ in range(21):
             make_event()
@@ -250,7 +382,7 @@ class PaginationTests(APITestCase):
         for _ in range(21):
             Reservation.objects.create(
                 event=event, attendee_name='A', attendee_email='a@example.com',
-                seats_reserved=1)
+                seats_reserved=1, user=self.user)
 
         response = self.client.get('/api/reservations/', {'page': 2})
 
@@ -285,6 +417,8 @@ class SimultaneousRequestTests(APITestCase):
 
     def setUp(self):
         self.event = make_event(total_seats=2, available_seats=2)
+        self.user = make_user()
+        self.client.force_authenticate(self.user)
 
     def reservation(self):
         serializer = ReservationSerializer(data={
@@ -320,7 +454,7 @@ class SimultaneousRequestTests(APITestCase):
             serializer.save()
 
     def test_overlapping_cancels_restore_seats_once(self):
-        self.reservation().save()
+        self.reservation().save(user=self.user)
         stale = Reservation.objects.get()
         url = f'/api/reservations/{stale.id}/cancel/'
         self.client.post(url)
@@ -332,7 +466,7 @@ class SimultaneousRequestTests(APITestCase):
         self.assertAvailable(2)
 
     def test_delete_overlapping_cancel_restores_seats_once(self):
-        self.reservation().save()
+        self.reservation().save(user=self.user)
         stale = Reservation.objects.get()
         self.client.post(f'/api/reservations/{stale.id}/cancel/')
 
@@ -348,6 +482,7 @@ class EventEditLockTests(APITransactionTestCase):
         # Reading first would let a booking land before the save, which writes
         # every field and so would put the old seat count back.
         event = make_event()
+        self.client.force_authenticate(make_user('staff', is_staff=True))
         requests = [
             ('patch', {'title': 'New title'}),
             ('put', {'title': 'New title', 'venue': 'Bangalore', 'date': '2027-09-20',
